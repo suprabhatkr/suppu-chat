@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+
+from cmath import log
+from tkinter import Label
+import pyfiglet
+
+from utils.space_input import SpaceInput
+from utils.open_ai_client import OpenAIClient
+from utils.local_server_client import localClient
+
+from textual.app import App, ComposeResult
+from textual.widgets import Input, RichLog, Static, Label
+from textual.containers import Horizontal
+from textual import work
+
+class MyCLI(App):
+
+    CSS = """
+    Screen {
+        background: transparent;
+        padding: 0;
+    }
+
+    #title {
+        background: transparent;
+        color: #00d4ff;
+        text-align: center;
+        padding: 0;
+        border-bottom: solid #00d4ff;
+    }
+
+    #output {
+        height: 1fr;
+        border: round #0f3460;
+        margin: 0 0 0 0;
+        padding: 0 0;
+        background: transparent;   /* ← match your Screen background exactly */
+        overflow-y: auto;      /* scroll vertically */
+    }
+
+    #streaming-line {
+        height: auto;          /* ← important, lets it grow with content */
+        color: #e0e0e0;
+        margin: 0 0 0 0;
+        padding: 0 0;
+        /* no width restriction */
+    }
+
+    #input-bar {
+        height: 1;
+        background: transparent;
+        border: none;
+        width: 1fr;
+        margin: 0 0 0 0;
+        padding: 0 0;
+        color: #e0e0e0;
+    }
+
+    /* This targets the internal input field Textual renders inside */
+    #input-bar > .input--cursor {
+        background: #e0e0e0;
+    }
+
+    #input-row {
+        height: 3;
+        height: auto;
+        border: round #00d4ff;
+        margin: 0 0 0 0;
+        padding: 0 0;
+        align: left middle;
+        background: transparent;   /* ← match your Screen background exactly */
+    }
+
+    Input {
+        height: 1;
+        padding: 0 0;
+        color: #e0e0e0;
+        border: none;
+        margin: 0 0 0 0;
+    }
+
+    Input:focus {
+        border: none;
+    }
+
+    #prompt-symbol {
+        color: #00d4ff;
+        width: auto;
+        padding: 0 0 0 0;
+    }
+    """
+
+    def __init__(self, api_source="local"):
+        super().__init__()
+        if api_source == "local":
+            self.client = localClient
+            self.deployment = "DeepSeek-Coder-V2-Lite-Instruct-Q4_K_M.gguf"
+        else:
+            clientClass = OpenAIClient()
+            self.client = clientClass.client
+            self.deployment = "gpt-4.1"
+        self.messages = [
+            {"role": "system", "content": "You are an expert software engineer. Provide concise, clean, and well-documented code. Maintain context of the conversation."}
+        ]
+
+    def compose(self) -> ComposeResult:
+        #yield Static("🚀  Suppu AI CLI", id="title")
+        yield RichLog(id="output", highlight=True, markup=True, wrap=True)
+        yield Label("", id="streaming-line") 
+        yield Horizontal(
+            Static("> ", id="prompt-symbol"),
+            SpaceInput(placeholder="Type here...", id="input-bar"),
+            id="input-row"
+        )
+
+    def on_mount(self) -> None:
+        """Runs when app starts — focus input and show welcome message."""
+        self.query_one(Input).focus()
+        log = self.query_one(RichLog)
+        banner = pyfiglet.figlet_format("SuppuAI", font="slant")
+        for line in banner.splitlines():
+            log.write(f"[bold cyan]{line}[/bold cyan]")
+        log.write("[dim]─────────────────────────────────[/dim]")
+        log.write("[bold cyan]Welcome![/bold cyan] Type anything and press Enter.")
+        #log.write("Try: [yellow]hello[/yellow], [yellow]time[/yellow], [yellow]help[/yellow], or [yellow]clear[/yellow]")
+        log.write("─" * 50)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        """Fires every time the user presses Enter."""
+        query = event.value.strip()
+        if not query:
+            return
+
+        log = self.query_one(RichLog)
+        input_box = self.query_one(Input)
+
+        # Show what the user typed
+        log.write(f"[bold green]>[/bold green] {query}")
+        input_box.blur()
+
+        # --- Handle commands ---
+        self.handle_command(query, log)
+
+        # Clear the input box for next entry
+        input_box.clear()
+
+    @work(thread=True)
+    def handle_command(self, query: str, log: RichLog) -> None:
+        """Your logic goes here — process the query and write output to log."""
+
+        log = self.query_one(RichLog)
+        label = self.query_one("#streaming-line", Label)
+
+        def write(text):
+            """Helper to safely write to UI from background thread."""
+            self.call_from_thread(log.write, text)
+
+        def stream(text):
+            """Helper to safely update streaming label from background thread."""
+            self.call_from_thread(label.update, text)
+
+        def clear_stream(accumulated):
+            """Write final accumulated text to log, clear the label."""
+            self.call_from_thread(log.write, accumulated)
+            self.call_from_thread(label.update, "")
+
+        lower = query.lower()
+
+        if lower == "help":
+            write("[bold yellow]Commands:[/bold yellow]")
+            write("  [cyan]hello[/cyan]  — greet")
+            write("  [cyan]time[/cyan]   — current time")
+            write("  [cyan]clear[/cyan]  — clear screen")
+            write("  [cyan]quit[/cyan]   — exit")
+
+        elif lower == "hello":
+            write("[bold magenta]Hello there! 👋[/bold magenta]")
+
+        elif lower == "time":
+            from datetime import datetime
+            now = datetime.now().strftime("%A, %d %B %Y — %H:%M:%S")
+            write(f"[bold cyan]Current time:[/bold cyan] {now}")
+
+        elif lower == "clear":
+            self.call_from_thread(log.clear)
+            write("[dim]Screen cleared.[/dim]")
+
+        elif lower in ("quit", "exit", "q"):
+            self.call_from_thread(self.exit)
+
+        else:
+            import time
+            #log.write(f"[dim]You said:[/dim] [white]{query}[/white]")
+            self.messages.append({"role": "user", "content": query})
+            response = self.client.chat.completions.create(
+                model=self.deployment,
+                messages=self.messages,
+                temperature=0.2,
+                stream=True  # <-- STREAMING ENABLED HERE
+            )
+            assistant_reply = ""
+            streaming_label = self.query_one("#streaming-line", Label)
+            accumulated = ""
+
+            for chunk in response:
+                if len(chunk.choices) > 0:
+                    delta = chunk.choices[0].delta
+                    if delta.content is not None:
+                        accumulated += delta.content
+                        stream(accumulated)
+                        assistant_reply += delta.content
+            clear_stream(accumulated)
+            self.messages.append({"role": "assistant", "content": assistant_reply})
+            
+        write("─" * 50)
+        #log = self.query_one(RichLog)
+        #streaming_label.update("")
+
+
+if __name__ == "__main__":
+    app = MyCLI()
+    app.run()
